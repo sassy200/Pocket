@@ -1,0 +1,366 @@
+name: Build Unsigned IPA
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Generate Project
+        run: |
+          mkdir -p App Extension
+          cat << 'PW' > project.yml
+          name: PocketWave
+          options:
+            bundleIdPrefix: com.customdsp
+            deploymentTarget:
+              iOS: "16.0"
+          targets:
+            PocketWave:
+              type: application
+              platform: iOS
+              sources: [{path: App, excludes: [Info.plist]}]
+              dependencies: [{target: PocketWaveExtension}]
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.customdsp.PocketWave
+                  INFOPLIST_FILE: App/Info.plist
+                  SWIFT_VERSION: "5.0"
+                  TARGETED_DEVICE_FAMILY: "1,2"
+            PocketWaveExtension:
+              type: app-extension
+              platform: iOS
+              sources: [{path: Extension, excludes: [Info.plist]}]
+              dependencies:
+                - sdk: AudioToolbox.framework
+                - sdk: AVFoundation.framework
+                - sdk: CoreAudioKit.framework
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.customdsp.PocketWave.Extension
+                  INFOPLIST_FILE: Extension/Info.plist
+                  SWIFT_OBJC_BRIDGING_HEADER: Extension/Bridge.h
+                  CLANG_CXX_LANGUAGE_STANDARD: c++17
+                  SWIFT_VERSION: "5.0"
+                  SKIP_INSTALL: YES
+                  TARGETED_DEVICE_FAMILY: "1,2"
+          PW
+          cat << 'PW' > App/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+          <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+          <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+          <key>CFBundlePackageType</key><string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+          <key>CFBundleShortVersionString</key><string>1.0</string>
+          <key>CFBundleVersion</key><string>1</string>
+          <key>LSRequiresIPhoneOS</key><true/>
+          <key>UILaunchScreen</key><dict/>
+          </dict></plist>
+          PW
+          cat << 'PW' > App/App.swift
+          import SwiftUI
+          @main struct PocketWaveApp: App {
+              var body: some Scene {
+                  WindowGroup {
+                      Text("PocketWave AUv3 Registered.\nOpen Logic Pro for iPad -> CustomDSP.")
+                          .multilineTextAlignment(.center).padding()
+                  }
+              }
+          }
+          PW
+          cat << 'PW' > Extension/Info.plist
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+          <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+          <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+          <key>CFBundlePackageType</key><string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+          <key>CFBundleShortVersionString</key><string>1.0</string>
+          <key>CFBundleVersion</key><string>1</string>
+          <key>NSExtension</key><dict>
+          <key>NSExtensionAttributes</key><dict><key>AudioComponents</key><array><dict>
+          <key>description</key><string>PocketWave</string>
+          <key>factoryFunction</key><string>$(PRODUCT_MODULE_NAME).AudioUnitViewController</string>
+          <key>manufacturer</key><string>Cstm</string>
+          <key>name</key><string>CustomDSP: PocketWave</string>
+          <key>sandboxSafe</key><true/>
+          <key>subtype</key><string>pkwt</string>
+          <key>tags</key><array><string>Synth</string></array>
+          <key>type</key><string>aumu</string>
+          <key>version</key><integer>67072</integer>
+          </dict></array></dict>
+          <key>NSExtensionPointIdentifier</key><string>com.apple.audio-unit-ui</string>
+          <key>NSExtensionPrincipalClass</key><string>$(PRODUCT_MODULE_NAME).AudioUnitViewController</string>
+          </dict></dict></plist>
+          PW
+          cat << 'PW' > Extension/Bridge.h
+          #import "PWUnit.h"
+          PW
+          cat << 'PW' > Extension/PWUnit.h
+          #import <AudioToolbox/AudioToolbox.h>
+          @interface PWUnit : AUAudioUnit
+          @end
+          PW
+          cat << 'PW' > Extension/PWDSP.hpp
+          #pragma once
+          #include <algorithm>
+          #include <array>
+          #include <atomic>
+          #include <cmath>
+          #include <cstdint>
+
+          constexpr float kPi = 3.14159265358979323846f;
+          constexpr int kFrames = 32, kTab = 1024, kVoices = 8, kUni = 5;
+
+          enum { pWT=0, pWarp, pUni, pDet, pSpread, pSub, pCut, pRes, pEnv, pAtk, pDec, pSus, pRel, pDrive, pGain, kN };
+
+          struct ADSR {
+              int st = 0; float v = 0.0f;
+              float tick(float sr, float a, float d, float s, float r) {
+                  if (st == 1) { v += 1.0f / std::max(1.0f, a * sr); if (v >= 1.0f) { v = 1.0f; st = 2; } }
+                  else if (st == 2) { v = s + (v - s) * std::exp(-4.5f / std::max(1.0f, d * sr)); if (std::fabs(v - s) < 5e-4f) { v = s; st = 3; } }
+                  else if (st == 3) { v = s; }
+                  else if (st == 4) { v *= std::exp(-5.0f / std::max(1.0f, r * sr)); if (v < 1e-4f) { v = 0.0f; st = 0; } }
+                  return v;
+              }
+          };
+
+          struct Voice {
+              bool on = false; int note = -1; uint64_t age = 0; float vel = 0, freq = 440;
+              std::array<float, kUni> ph{}; float subPh = 0, ic1L = 0, ic2L = 0, ic1R = 0, ic2R = 0;
+              ADSR amp, mod;
+          };
+
+          class PocketWaveDSP {
+          public:
+              PocketWaveDSP() {
+                  for (int f = 0; f < kFrames; ++f) {
+                      float m = f / float(kFrames - 1), mx = 1e-3f;
+                      for (int s = 0; s < kTab; ++s) {
+                          float p = 2 * kPi * s / kTab, sinW = std::sin(p), fold = std::sin(p + 1.8f * std::sin(2 * p)), saw = 0;
+                          for (int h = 1; h <= 20; ++h) saw += std::sin(h * p) / h;
+                          float val = (m < 0.5f) ? sinW * (1 - 2 * m) + fold * (2 * m) : fold * (2 - 2 * m) + (saw * 0.63f) * (2 * m - 1);
+                          tab[f][s] = val; mx = std::max(mx, std::fabs(val));
+                      }
+                      for (int s = 0; s < kTab; ++s) tab[f][s] /= mx;
+                  }
+                  float defs[kN] = {0.4f, 0.0f, 5.0f, 0.28f, 0.8f, 0.35f, 3400.0f, 0.3f, 0.45f, 0.01f, 0.35f, 0.7f, 0.3f, 0.25f, 0.7f};
+                  for (int i = 0; i < kN; ++i) par[i].store(defs[i]);
+              }
+              void setSR(double s) { sr = float(std::max(8000.0, s)); }
+              void setP(uint64_t i, float v) { if (i < kN) par[i].store(v, std::memory_order_relaxed); }
+              float getP(uint64_t i) const { return i < kN ? par[i].load(std::memory_order_relaxed) : 0.0f; }
+
+              void midi(uint8_t st, uint8_t d1, uint8_t d2) {
+                  uint8_t m = st & 0xF0;
+                  if (m == 0x90 && d2 > 0) {
+                      int slot = 0; uint64_t old = UINT64_MAX;
+                      for (int i = 0; i < kVoices; ++i) { if (!vs[i].on) { slot = i; break; } if (vs[i].age < old) { old = vs[i].age; slot = i; } }
+                      auto& v = vs[slot]; v.on = true; v.note = d1; v.age = ++cnt; v.vel = d2 / 127.0f;
+                      v.freq = 440.0f * std::pow(2.0f, (d1 - 69) / 12.0f);
+                      for (int u = 0; u < kUni; ++u) v.ph[u] = u * 0.17f;
+                      v.subPh = v.ic1L = v.ic2L = v.ic1R = v.ic2R = 0; v.amp.st = v.mod.st = 1;
+                  } else if (m == 0x80 || (m == 0x90 && d2 == 0)) {
+                      for (auto& v : vs) if (v.on && v.note == d1) { v.amp.st = v.mod.st = 4; }
+                  } else if (m == 0xB0 && (d1 == 123 || d1 == 120)) {
+                      for (auto& v : vs) { v.on = false; v.amp.st = 0; }
+                  }
+              }
+
+              void render(float* L, float* R, int n) {
+                  float wt = std::clamp(getP(pWT), 0.f, 1.f), wp = std::clamp(getP(pWarp), 0.f, 0.9f);
+                  int uni = std::clamp(int(std::round(getP(pUni))), 1, kUni);
+                  float det = std::clamp(getP(pDet), 0.f, 1.f), spr = std::clamp(getP(pSpread), 0.f, 1.f), sub = std::clamp(getP(pSub), 0.f, 1.f);
+                  float cut = std::clamp(getP(pCut), 30.f, 18000.f), res = std::clamp(getP(pRes), 0.f, 0.94f), fe = std::clamp(getP(pEnv), -1.f, 1.f);
+                  float a = std::clamp(getP(pAtk), 0.002f, 2.f), d = std::clamp(getP(pDec), 0.01f, 3.f), s = std::clamp(getP(pSus), 0.f, 1.f), r = std::clamp(getP(pRel), 0.01f, 4.f);
+                  float drv = 1.0f + std::clamp(getP(pDrive), 0.f, 1.f) * 4.5f, mst = std::clamp(getP(pGain), 0.f, 1.f), un = 1.0f / std::sqrt(float(uni));
+
+                  for (int i = 0; i < n; ++i) {
+                      float mL = 0, mR = 0;
+                      for (auto& v : vs) {
+                          if (!v.on) continue;
+                          float ae = v.amp.tick(sr, a, d, s, r), me = v.mod.tick(sr, 0.005f, d * 0.7f, 0.1f, r);
+                          if (v.amp.st == 0) { v.on = false; continue; }
+                          float wtPos = std::clamp(wt + me * 0.2f, 0.f, 1.f), oL = 0, oR = 0;
+                          for (int u = 0; u < uni; ++u) {
+                              float ni = (uni == 1) ? 0.f : (2.f * u / (uni - 1) - 1.f);
+                              float f = v.freq * std::pow(2.f, ni * det * 45.f / 1200.f);
+                              v.ph[u] += f / sr; if (v.ph[u] >= 1.f) v.ph[u] -= 1.f;
+                              float pv = 0.5f - wp * 0.45f, ph = v.ph[u];
+                              float wpPh = (wp < 1e-3f) ? ph : (ph < pv ? (ph / pv) * 0.5f : 0.5f + ((ph - pv) / (1.f - pv)) * 0.5f);
+                              float smp = sampleWT(wtPos, wpPh), pan = 0.5f + 0.5f * ni * spr;
+                              oL += smp * (1.f - pan); oR += smp * pan;
+                          }
+                          v.subPh += (v.freq * 0.5f) / sr; if (v.subPh >= 1.f) v.subPh -= 1.f;
+                          float sb = std::sin(2 * kPi * v.subPh) * sub * 0.5f;
+                          oL = oL * un + sb; oR = oR * un + sb;
+
+                          float g = std::tan(kPi * std::clamp(cut * std::pow(2.f, fe * me * 4.f), 25.f, sr * 0.45f) / sr);
+                          float k = 2.f - 1.92f * res, a1 = 1.f / (1.f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+                          float v3L = oL - v.ic2L, v1L = a1 * v.ic1L + a2 * v3L, v2L = v.ic2L + a2 * v.ic1L + a3 * v3L;
+                          v.ic1L = 2 * v1L - v.ic1L; v.ic2L = 2 * v2L - v.ic2L;
+                          float v3R = oR - v.ic2R, v1R = a1 * v.ic1R + a2 * v3R, v2R = v.ic2R + a2 * v.ic1R + a3 * v3R;
+                          v.ic1R = 2 * v1R - v.ic1R; v.ic2R = 2 * v2R - v.ic2R;
+                          float gn = ae * v.vel * 0.45f; mL += v2L * gn; mR += v2R * gn;
+                      }
+                      L[i] = std::tanh(mL * drv) * mst; R[i] = std::tanh(mR * drv) * mst;
+                  }
+              }
+          private:
+              float sr = 44100.0f; uint64_t cnt = 0;
+              std::array<std::atomic<float>, kN> par{};
+              std::array<Voice, kVoices> vs{};
+              std::array<std::array<float, kTab>, kFrames> tab{};
+              float sampleWT(float w, float p) const {
+                  float fi = w * (kFrames - 1); int f0 = std::clamp(int(fi), 0, kFrames - 2); float ff = fi - f0;
+                  float si = p * kTab; int s0 = int(si) & (kTab - 1), s1 = (s0 + 1) & (kTab - 1); float sf = si - int(si);
+                  float a = tab[f0][s0] + sf * (tab[f0][s1] - tab[f0][s0]), b = tab[f1][s0] + sf * (tab[f1][s1] - tab[f1][s0]);
+                  return a + ff * (b - a);
+              }
+          };
+          PW
+          cat << 'PW' > Extension/PWUnit.mm
+          #import "PWUnit.h"
+          #import <AVFoundation/AVFoundation.h>
+          #include "PWDSP.hpp"
+          #include <memory>
+
+          @implementation PWUnit {
+              std::unique_ptr<PocketWaveDSP> _dsp;
+              AUAudioUnitBus *_outBus;
+              AUAudioUnitBusArray *_inArr, *_outArr;
+              AUParameterTree *_tree;
+          }
+          - (instancetype)initWithComponentDescription:(AudioComponentDescription)desc options:(AudioComponentInstantiationOptions)opt error:(NSError **)err {
+              if (!(self = [super initWithComponentDescription:desc options:opt error:err])) return nil;
+              _dsp = std::make_unique<PocketWaveDSP>();
+              _outBus = [[AUAudioUnitBus alloc] initWithFormat:[[AVAudioFormat alloc] initStandardFormatWithSampleRate:44100 channels:2] error:err];
+              _inArr = [[AUAudioUnitBusArray alloc] initWithAudioUnit:self busType:AUAudioUnitBusTypeInput busses:@[]];
+              _outArr = [[AUAudioUnitBusArray alloc] initWithAudioUnit:self busType:AUAudioUnitBusTypeOutput busses:@[_outBus]];
+              struct PDef { const char *pid; const char *pnm; float mn, mx, df; AudioUnitParameterUnit u; BOOL lg; };
+              PDef defs[kN] = {
+                  {"wt","WT Pos",0,1,0.4f,kAudioUnitParameterUnit_Generic,0},
+                  {"wp","Warp",0,0.9f,0,kAudioUnitParameterUnit_Generic,0},
+                  {"un","Unison",1,5,5,kAudioUnitParameterUnit_Indexed,0},
+                  {"dt","Detune",0,1,0.28f,kAudioUnitParameterUnit_Generic,0},
+                  {"sp","Spread",0,1,0.8f,kAudioUnitParameterUnit_Generic,0},
+                  {"sb","Sub",0,1,0.35f,kAudioUnitParameterUnit_Generic,0},
+                  {"ct","Cutoff Hz",30,18000,3400,kAudioUnitParameterUnit_Hertz,1},
+                  {"rs","Resonance",0,0.94f,0.3f,kAudioUnitParameterUnit_Generic,0},
+                  {"fe","Filter Env",-1,1,0.45f,kAudioUnitParameterUnit_Generic,0},
+                  {"at","Attack",0.002f,2,0.01f,kAudioUnitParameterUnit_Seconds,1},
+                  {"dc","Decay",0.01f,3,0.35f,kAudioUnitParameterUnit_Seconds,1},
+                  {"ss","Sustain",0,1,0.7f,kAudioUnitParameterUnit_Generic,0},
+                  {"rl","Release",0.01f,4,0.3f,kAudioUnitParameterUnit_Seconds,1},
+                  {"dr","Drive",0,1,0.25f,kAudioUnitParameterUnit_Generic,0},
+                  {"gn","Master",0,1,0.7f,kAudioUnitParameterUnit_Generic,0}
+              };
+              NSMutableArray *ps = [NSMutableArray arrayWithCapacity:kN];
+              for (int i = 0; i < kN; ++i) {
+                  AudioUnitParameterOptions fl = kAudioUnitParameterFlag_IsReadable | kAudioUnitParameterFlag_IsWritable | (defs[i].lg ? kAudioUnitParameterFlag_DisplayLogarithmic : 0);
+                  AUParameter *p = [AUParameterTree createParameterWithIdentifier:@(defs[i].pid) name:@(defs[i].pnm) address:i min:defs[i].mn max:defs[i].mx unit:defs[i].u unitName:nil flags:fl valueStrings:nil dependentParameters:nil];
+                  p.value = defs[i].df; [ps addObject:p];
+              }
+              _tree = [AUParameterTree createTreeWithChildren:ps];
+              PocketWaveDSP *d = _dsp.get();
+              _tree.implementorValueObserver = ^(AUParameter *p, AUValue v) { d->setP(p.address, v); };
+              _tree.implementorValueProvider = ^AUValue(AUParameter *p) { return d->getP(p.address); };
+              self.maximumFramesToRender = 4096;
+              return self;
+          }
+          - (AUAudioUnitBusArray *)inputBusses { return _inArr; }
+          - (AUAudioUnitBusArray *)outputBusses { return _outArr; }
+          - (AUParameterTree *)parameterTree { return _tree; }
+          - (NSArray<NSNumber *> *)channelCapabilities { return @[@0, @2]; }
+          - (BOOL)canProcessInPlace { return NO; }
+          - (BOOL)allocateRenderResourcesAndReturnError:(NSError **)err {
+              if (![super allocateRenderResourcesAndReturnError:err]) return NO;
+              _dsp->setSR(_outBus.format.sampleRate); return YES;
+          }
+          - (AUInternalRenderBlock)internalRenderBlock {
+              PocketWaveDSP *d = _dsp.get();
+              return ^AUAudioUnitStatus(AudioUnitRenderActionFlags *f, const AudioTimeStamp *ts, AVAudioFrameCount fc, NSInteger b, AudioBufferList *out, const AURenderEvent *ev, AURenderPullInputBlock p) {
+                  if (out->mNumberBuffers < 1) return kAudioUnitErr_TooManyFramesToProcess;
+                  float *L = (float *)out->mBuffers[0].mData, *R = out->mNumberBuffers > 1 ? (float *)out->mBuffers[1].mData : L;
+                  if (!L || !R) return kAudioUnitErr_InvalidParameter;
+                  AUEventSampleTime now = (AUEventSampleTime)ts->mSampleTime; AUAudioFrameCount rem = fc, off = 0;
+                  while (rem > 0) {
+                      AUAudioFrameCount seg = rem;
+                      if (ev) {
+                          AUEventSampleTime df = ev->head.eventSampleTime - now;
+                          if (df <= 0) {
+                              if (ev->head.eventType == AURenderEventMIDI) d->midi(ev->MIDI.data[0], ev->MIDI.data[1], ev->MIDI.data[2]);
+                              else if (ev->head.eventType == AURenderEventParameter || ev->head.eventType == AURenderEventParameterRamp) d->setP(ev->parameter.parameterAddress, ev->parameter.value);
+                              ev = ev->head.next; continue;
+                          }
+                          if (df < (AUEventSampleTime)seg) seg = (AUAudioFrameCount)df;
+                      }
+                      d->render(L + off, R + off, (int)seg); now += seg; off += seg; rem -= seg;
+                  }
+                  return noErr;
+              };
+          }
+          @end
+          PW
+          cat << 'PW' > Extension/VC.swift
+          import CoreAudioKit
+          import AudioToolbox
+          import SwiftUI
+
+          final class UIModel: ObservableObject {
+              @Published var params: [AUParameter] = []
+              @Published var vals: [UInt64: Float] = [:]
+              var tok: AUParameterObserverToken?
+              func set(_ p: AUParameter, _ v: Float) { vals[p.address] = v; p.setValue(v, originator: tok) }
+          }
+
+          struct SynthView: View {
+              @ObservedObject var m: UIModel
+              let cols = [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
+              var body: some View {
+                  ScrollView {
+                      Text("POCKETWAVE SYNTH").font(.headline.bold()).foregroundColor(.cyan).frame(maxWidth: .infinity, alignment: .leading)
+                      LazyVGrid(columns: cols, spacing: 10) {
+                          ForEach(m.params, id: \.address) { p in
+                              VStack(alignment: .leading, spacing: 2) {
+                                  HStack {
+                                      Text(p.displayName).font(.caption2.bold())
+                                      Spacer()
+                                      Text(String(format: p.maxValue > 20 ? "%.0f" : "%.2f", m.vals[p.address] ?? p.value)).font(.caption2.monospacedDigit()).foregroundColor(.cyan)
+                                  }
+                                  Slider(value: Binding(get: { m.vals[p.address] ?? p.value }, set: { m.set(p, $0) }), in: p.minValue...p.maxValue).tint(.cyan)
+                              }.padding(8).background(Color.white.opacity(0.06)).cornerRadius(8)
+                          }
+                      }
+                  }.padding().background(Color(red: 0.08, green: 0.09, blue: 0.12)).preferredColorScheme(.dark)
+              }
+          }
+
+          @objc public class AudioUnitViewController: AUViewController, AUAudioUnitFactory {
+              var au: PWUnit?; let m = UIModel(); var hc: UIHostingController<SynthView>?
+              public override func viewDidLoad() {
+                  super.viewDidLoad(); preferredContentSize = CGSize(width: 720, height: 380)
+                  let h = UIHostingController(rootView: SynthView(m: m))
+                  addChild(h); h.view.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(h.view)
+                  NSLayoutConstraint.activate([h.view.leadingAnchor.constraint(equalTo: view.leadingAnchor), h.view.trailingAnchor.constraint(equalTo: view.trailingAnchor), h.view.topAnchor.constraint(equalTo: view.topAnchor), h.view.bottomAnchor.constraint(equalTo: view.bottomAnchor)])
+                  h.didMove(toParent: self); hc = h; bind()
+              }
+              public func createAudioUnit(with desc: AudioComponentDescription) throws -> AUAudioUnit {
+                  let u = try PWUnit(componentDescription: desc, options: []); au = u
+                  DispatchQueue.main.async { self.bind() }; return u
+              }
+              func bind() {
+                  guard let t = au?.parameterTree, m.params.isEmpty else { return }
+                  m.params = t.allParameters; t.allParameters.forEach { m.vals[$0.address] = $0.value }
+                  m.tok = t.token(byAddingParameterObserver: { [weak self] a, v in DispatchQueue.main.async { self?.m.vals[a] = v } })
+              }
+          }
+          PW
+      - run: brew install xcodegen && xcodegen generate
+      - run: xcodebuild -project PocketWave.xcodeproj -scheme PocketWave -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - run: mkdir -p Payload && cp -R build/Build/Products/Release-iphoneos/PocketWave.app Payload/ && zip -r PocketWave-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PocketWave-unsigned-ipa
+          path: PocketWave-unsigned.ipa
